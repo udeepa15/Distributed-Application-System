@@ -1,0 +1,90 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    function isAdmin() {
+      return isAuthenticated() && getUserData().role == 'admin';
+    }
+    
+    function isCentralOffice() {
+      return isAuthenticated() && getUserData().role == 'central';
+    }
+    
+    function isSubOffice() {
+      return isAuthenticated() && getUserData().role == 'sub';
+    }
+    
+    function isIssuer() {
+      return isAuthenticated() && getUserData().role == 'issuer';
+    }
+    
+    function belongsToOffice(officeId) {
+      return getUserData().officeId == officeId;
+    }
+    
+    // Users collection
+    match /users/{userId} {
+      // Only authenticated users can read their own profile
+      allow read: if isAuthenticated() && request.auth.uid == userId;
+      
+      // Admin can read all users
+      allow read: if isAdmin();
+      
+      // Only admin can create/update/delete users (via Cloud Functions)
+      allow write: if false; // All writes via Cloud Functions
+    }
+    
+    // Offices collection
+    match /offices/{officeId} {
+      // Admin can read all offices
+      allow read: if isAdmin();
+      
+      // Central office can read their own office and sub offices
+      allow read: if isCentralOffice() && 
+                     (belongsToOffice(officeId) || 
+                      resource.data.parentOfficeId == getUserData().officeId);
+      
+      // Sub office can read their own office and parent office
+      allow read: if isSubOffice() && 
+                     (belongsToOffice(officeId) || 
+                      officeId == get(/databases/$(database)/documents/offices/$(getUserData().officeId)).data.parentOfficeId);
+      
+      // Issuer can read their own office
+      allow read: if isIssuer() && belongsToOffice(officeId);
+      
+      // All writes via Cloud Functions
+      allow write: if false;
+    }
+    
+    // Applications collection
+    match /applications/{appId} {
+      // Admin can read all applications
+      allow read: if isAdmin();
+      
+      // Central office can read applications for their office
+      allow read: if isCentralOffice() && 
+                     resource.data.centralOfficeId == getUserData().officeId;
+      
+      // Sub office can read applications they submitted
+      allow read: if isSubOffice() && 
+                     resource.data.subOfficeId == getUserData().officeId;
+      
+      // Issuer can read applications assigned to them
+      allow read: if isIssuer() && 
+                     resource.data.issuerOfficeId == getUserData().officeId &&
+                     resource.data.status == 'centralApproved';
+      
+      // All writes via Cloud Functions
+      allow write: if false;
+    }
+  }
+}
